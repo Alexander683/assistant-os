@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Atomic file writes:** `write_text()` (and `write_json()`, plus `daily_log.py`) now write to a
+  temporary `.tmp` file in the same folder, flush, and replace the target atomically (preserving
+  symlinks and POSIX permissions, retrying brief Windows file locks, and cleaning up on error) so
+  a full disk or crash cannot truncate a memory file.
 - **MCP hub:** Undo restores disabled servers and, without intervening edits, the exact original config.
   `move` refuses when you already have a server of your own named `hub`.
 - **Guard, git identity:** with `git_email` set in `.claude/installed.json` (or `setup.py init --git-email`),
