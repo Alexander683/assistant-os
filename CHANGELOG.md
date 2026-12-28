@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **MCP hub:** Undo restores disabled servers and, without intervening edits, the exact original config.
+  `move` refuses when you already have a server of your own named `hub`.
 - **Guard, git identity:** with `git_email` set in `.claude/installed.json` (or `setup.py init --git-email`),
   a `git commit` in a repository with another `user.email` gets a warning that shows both addresses. It
   does not block. Without `git_email` nothing changes.
