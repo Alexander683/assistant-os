@@ -132,6 +132,11 @@ local BM25 search (no model call, nothing leaves your machine) adds the few less
 excerpts that match, at most once per session each. Thresholds were tuned on real messages so
 small talk injects nothing. Lessons that contain a secret are never injected with their body.
 Notes marked `visibility: private` and everything in `private/` are never searched.
+Optional frontmatter fields limit when and where a lesson applies: `valid_to: YYYY-MM-DD` stops
+automatic injection after that date (the last day still counts; an unreadable date never hides a
+lesson), and `machines: pc` or `machines: [pc, laptop]` restricts automatic injection to those
+machines (case-insensitive). Both are checked in `recall.py` and `area_lessons.py`; manual
+`recall.py --q` still lists matching notes with `(expired)` or `(other machine)`.
 
 ### Verdicts: did the lesson help?
 Every injection is logged. A lesson can get a verdict: `helped`, `irrelevant`, `misled`, or

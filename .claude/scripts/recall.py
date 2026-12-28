@@ -41,7 +41,7 @@ ALPHA = 0.5              # the question was drowned by the note's average; weigh
 # lessons (rules) not at all: a lesson written months ago is still valid today.
 RECENCY = {"log": (0.7, 14.0), "note": (0.3, 60.0), "lesson": (0.0, 1.0)}
 KIND_WEIGHT = {"lesson": 2.0, "note": 1.0, "log": 1.0}
-INDEX_VERSION = 2        # raise it when tokens() changes: an index with other tokens finds nothing
+INDEX_VERSION = 3        # raise when tokens() or indexed doc fields change
 CACHE = os.path.join(lib.STATE_DIR, "recall-index.json")
 SEEN_DIR = os.path.join(lib.STATE_DIR, "recall-seen")
 RECALL_LOG = os.path.join(lib.LOG_DIR, "recall")
@@ -216,8 +216,14 @@ def build_index(archive=False):
         for t, w in ((title + " " + doc_id, 3), (desc, 2), (body[:20000], 1)):   # field weights
             for tok in tokens(t):
                 tf[tok] = tf.get(tok, 0) + w
-        docs.append({"id": doc_id, "kind": kind, "path": path, "title": title, "desc": desc, "tf": tf,
-                     "len": sum(tf.values()), "ps": passages(body[:20000]), "date": note_date(path, text)})
+        doc = {"id": doc_id, "kind": kind, "path": path, "title": title, "desc": desc, "tf": tf,
+               "len": sum(tf.values()), "ps": passages(body[:20000]), "date": note_date(path, text)}
+        if meta.get("valid_to"):
+            doc["valid_to"] = meta["valid_to"]
+        machines = lib.parse_machines(meta.get("machines"))
+        if machines:
+            doc["machines"] = machines
+        docs.append(doc)
     # BM25 statistics exclude logs: dozens of daily logs shifted idf and spoiled lesson/note ranking
     df, pdf, pn, plen = {}, {}, 0, 0
     base = [d for d in docs if d["kind"] != "log"]
@@ -331,13 +337,20 @@ def min_score(n_docs):
     return MIN_SCORE * min(1.0, math.log(1 + max(1, n_docs)) / math.log(1 + 200))
 
 
-def select(hits, seen=(), n_docs=200):
-    if not hits:
+def select(hits, seen=(), n_docs=200, today_str=None, machine=None):
+    # Check expiry and machine at selection time (never at index build time, since
+    # the cached index can outlive valid_to) and before computing `top`, so an
+    # inactive hit cannot crowd out a valid one via REL_CUT.
+    active = [
+        (score, d) for score, d in hits
+        if not lib.lesson_inactive_reasons(d, today_str=today_str, current_machine=machine)
+    ]
+    if not active:
         return []
-    top = hits[0][0]
+    top = active[0][0]
     floor = min_score(n_docs)
     out = []
-    for score, d in hits:
+    for score, d in active:
         if score < floor or score < top * REL_CUT or len(out) >= TOP_K:
             break
         if d["id"] not in seen:
@@ -408,7 +421,9 @@ def main(argv):
         idx = build_index(archive=True) if "--archive" in argv else load_index()
         print("floor %.1f (%d documents)" % (min_score(idx.get("n", 0)), idx.get("n", 0)))
         for score, d in search(idx, q)[:10]:
-            print("%6.1f  %-7s %s" % (score, d["kind"], os.path.relpath(d["path"], lib.ROOT)))
+            reasons = lib.lesson_inactive_reasons(d)
+            mark = " (%s)" % ", ".join(reasons) if reasons else ""
+            print("%6.1f  %-7s %s%s" % (score, d["kind"], os.path.relpath(d["path"], lib.ROOT), mark))
         return 0
     return lib.safe_main("recall", hook)
 

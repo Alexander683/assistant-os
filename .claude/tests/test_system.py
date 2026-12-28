@@ -556,6 +556,60 @@ class TestRecallAndLessons(Base):
         self.assertIn("vendor-portal-login", ctx)
         self.assertNotIn("hunter2", ctx)
 
+    def test_recall_respects_valid_to_and_machines(self):
+        import datetime as dt
+
+        today = dt.date.today()
+        yesterday = (today - dt.timedelta(days=1)).isoformat()
+        tomorrow = (today + dt.timedelta(days=1)).isoformat()
+        me = self.machine()
+
+        cases = [
+            ("calyx-yesterday", "valid_to: %s" % yesterday, "calyx-yesterday-token", False, "(expired)"),
+            ("calyx-today", "valid_to: %s" % today.isoformat(), "calyx-today-token", True, None),
+            ("calyx-tomorrow", "valid_to: %s" % tomorrow, "calyx-tomorrow-token", True, None),
+            ("calyx-broken", "valid_to: 2025-99-99", "calyx-broken-token", True, None),
+            ("calyx-plain", "", "calyx-plain-token", True, None),
+            ("calyx-this-pc", "machines: %s" % me.upper(), "calyx-this-pc-token", True, None),
+            ("calyx-other-pc", "machines: [other-host-zz]", "calyx-other-pc-token", False, "(other machine)"),
+            ("calyx-two-pcs", "machines: [other-host-zz, %s]" % me.swapcase(), "calyx-two-pcs-token", True, None),
+        ]
+        for slug, extra_fm, token, should_inject, manual_mark in cases:
+            fm = "name: %s\ndescription: %s deployment checklist\n" % (slug, token)
+            if extra_fm:
+                fm += extra_fm + "\n"
+            self.write(
+                "memory/lessons/%s.md" % slug,
+                "---\n%s---\nFollow %s deployment checklist carefully.\n" % (fm, token),
+            )
+
+        for slug, _, token, should_inject, manual_mark in cases:
+            out, _ = self.hook(
+                "recall.py",
+                [],
+                {"session_id": "val-" + slug, "prompt": "check the %s deployment checklist now" % token},
+            )
+            ctx = out.get("additionalContext", "")
+            if should_inject:
+                self.assertIn(slug, ctx, slug)
+            else:
+                self.assertNotIn(slug, ctx, slug)
+
+            manual = self.run_script("recall.py", ["--q", "%s deployment checklist" % token]).stdout.decode("utf-8")
+            matching = [line for line in manual.splitlines() if slug + ".md" in line]
+            self.assertEqual(len(matching), 1, (slug, manual))
+            if manual_mark:
+                self.assertIn(manual_mark, matching[0], slug)
+            else:
+                self.assertNotIn("(expired)", matching[0], slug)
+                self.assertNotIn("(other machine)", matching[0], slug)
+
+        # memory_audit uses the same date parser: reports broken date and expired lesson
+        audit = self.run_script("memory_audit.py").stdout.decode("utf-8")
+        self.assertIn("calyx-broken: valid_to is not a date", audit)
+        self.assertIn("calyx-yesterday: expired", audit)
+        self.assertNotIn("calyx-today: expired", audit)
+
     def test_verdicts_and_report(self):
         r = self.run_script("lesson_tracker.py", ["add", "--lesson", "heredoc-escape-corruption", "--verdict",
                                                   "recurred", "--note", "did it again", "--session", "s1"])
@@ -2073,6 +2127,38 @@ class TestNumberedLayout(Base):
         out, _ = self.hook("area_lessons.py", payload={"session_id": SID, "tool_name": "Read",
                                                         "tool_input": {"file_path": "C:/notes/todo.md"}})
         self.assertEqual(out, {})
+
+    def test_area_lessons_skips_expired_and_other_machine_lessons(self):
+        import datetime as dt
+
+        yesterday = (dt.date.today() - dt.timedelta(days=1)).isoformat()
+        me = self.machine()
+        self.write("memory/lessons/areas.json", json.dumps({"areas": {
+            "firmware": {"extensions": [".c"], "path_pattern": "firmware"},
+            "staleonly": {"extensions": [".stale"], "path_pattern": "staleonly"},
+        }}))
+        self.write("memory/lessons/fw-expired.md", "---\nname: fw-expired\nvalid_to: %s\n---\nold rule\n" % yesterday)
+        self.write("memory/lessons/fw-other.md", "---\nname: fw-other\nmachines: [other-host-zz]\n---\nother rule\n")
+        self.write("memory/lessons/fw-active.md", "---\nname: fw-active\nmachines: [other-host-zz, %s]\n---\nactive rule\n" % me.upper())
+        self.write("memory/lessons/INDEX-firmware.md",
+                   "# Firmware\n"
+                   "- [Expired](fw-expired.md) — expired line\n"
+                   "- [Other](fw-other.md) — other machine line\n"
+                   "- [Active](fw-active.md) — active line\n")
+        self.write("memory/lessons/INDEX-staleonly.md",
+                   "# Stale\n"
+                   "- [Expired](fw-expired.md) — expired line\n")
+
+        out, _ = self.hook("area_lessons.py", payload={"session_id": "area-val-1", "tool_name": "Read",
+                                                       "tool_input": {"file_path": "C:/work/firmware/main.c"}})
+        ctx = out.get("additionalContext", "")
+        self.assertIn("fw-active.md", ctx)
+        self.assertNotIn("fw-expired.md", ctx)
+        self.assertNotIn("fw-other.md", ctx)
+
+        out2, _ = self.hook("area_lessons.py", payload={"session_id": "area-val-2", "tool_name": "Read",
+                                                        "tool_input": {"file_path": "C:/work/staleonly/a.stale"}})
+        self.assertEqual(out2, {})
 
 
 class TestContextFill(Base):

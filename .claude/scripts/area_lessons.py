@@ -54,12 +54,30 @@ def index_path(name):
     return os.path.join(lib.LESSONS_DIR, spec.get("index") or "INDEX-%s.md" % name)
 
 
+LINK_RE = re.compile(r"\[([^\]]+)\]\(([^)]+)\.md\)")
+
+
 def index_text(name):
-    text = lib.read_text(index_path(name), "")
-    if text.startswith("---"):
-        end = text.find("\n---", 3)
-        text = text[end + 4:] if end != -1 else text
-    return text.strip()[:LIMIT]
+    raw = lib.read_text(index_path(name), "")
+    meta, body = lib.frontmatter(raw)
+    if lib.lesson_inactive_reasons(meta):
+        return ""
+    lines = []
+    linked_total, linked_kept = 0, 0
+    for line in body.splitlines():
+        m = LINK_RE.search(line)
+        if m:
+            linked_total += 1
+            lesson_file = os.path.join(lib.LESSONS_DIR, m.group(2) + ".md")
+            if os.path.isfile(lesson_file):
+                lmeta, _ = lib.frontmatter(lib.read_text(lesson_file, ""))
+                if lib.lesson_inactive_reasons(lmeta):
+                    continue
+            linked_kept += 1
+        lines.append(line)
+    if linked_total and not linked_kept:
+        return ""
+    return "\n".join(lines).strip()[:LIMIT]
 
 
 def seen_path(session_id):

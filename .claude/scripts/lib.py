@@ -4,6 +4,7 @@ background spawn, `claude -p` calls, secret detection.
 Standard library only. Works on Windows, macOS and Linux.
 Everything lives inside ROOT (the folder that holds `.claude/`). Nothing is written outside it.
 """
+import datetime as dt
 import io
 import json
 import os
@@ -95,11 +96,92 @@ def frontmatter(text):
     if end < 0:
         return {}, text
     meta = {}
+    list_key, list_items = None, []
     for line in text[3:end].splitlines():
+        if list_key is not None:
+            lm = re.match(r"^\s*-\s+(.+?)\s*$", line)
+            if lm:
+                list_items.append(lm.group(1).strip().strip("'\""))
+                continue
+            if list_items:
+                meta[list_key] = ", ".join(list_items)
+            list_key, list_items = None, []
         m = re.match(r"^\s*([A-Za-z_][\w-]*):\s*(.*)$", line)
-        if m and m.group(2).strip():
-            meta[m.group(1)] = m.group(2).strip().strip("'\"")
+        if m:
+            val = m.group(2).strip()
+            if val:
+                meta[m.group(1)] = val.strip("'\"")
+            else:
+                list_key, list_items = m.group(1), []
+    if list_key is not None and list_items:
+        meta[list_key] = ", ".join(list_items)
     return meta, text[end + 4:].lstrip("\n")
+
+
+def _strip_yaml_comment(value):
+    return re.sub(r"\s+#.*$", "", str(value)).strip().strip("'\"")
+
+
+def parse_date(value):
+    """Parse a YYYY-MM-DD calendar date; returns canonical string or None if unreadable."""
+    if not value:
+        return None
+    cleaned = _strip_yaml_comment(value)
+    m = re.match(r"^(\d{4})-(\d{2})-(\d{2})$", cleaned)
+    if not m:
+        return None
+    try:
+        d = dt.date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+    except ValueError:
+        return None
+    return d.isoformat()
+
+
+def is_expired(valid_to, today_str=None):
+    """True when valid_to is a valid date strictly before today (the last day still counts).
+    An unreadable date never hides a lesson; memory_audit reports broken dates separately."""
+    parsed = parse_date(valid_to)
+    if not parsed:
+        return False
+    return parsed < (today_str or today())
+
+
+def parse_machines(value):
+    """Parse a frontmatter `machines` value (`pc`, `[pc, laptop]`, or a list) to lowercase names."""
+    if not value:
+        return []
+    if isinstance(value, (list, tuple)):
+        items = value
+    else:
+        cleaned = _strip_yaml_comment(value)
+        if cleaned.startswith("[") and cleaned.endswith("]"):
+            cleaned = cleaned[1:-1]
+        items = cleaned.split(",")
+    out = []
+    for item in items:
+        name = str(item).strip().strip("'\"").lower()
+        if name:
+            out.append(name)
+    return out
+
+
+def matches_machine(machines, current=None):
+    """True when no machines are listed or `current` (default: this machine) is in the list."""
+    allowed = parse_machines(machines)
+    if not allowed:
+        return True
+    me = (machine_name() if current is None else str(current)).strip().lower()
+    return me in allowed
+
+
+def lesson_inactive_reasons(meta, today_str=None, current_machine=None):
+    """Why a lesson/note is inactive right now: [] when active, else any of 'expired', 'other machine'."""
+    reasons = []
+    if is_expired(meta.get("valid_to"), today_str=today_str):
+        reasons.append("expired")
+    if not matches_machine(meta.get("machines"), current=current_machine):
+        reasons.append("other machine")
+    return reasons
 
 
 # ---------------------------------------------------------------- identity / config
