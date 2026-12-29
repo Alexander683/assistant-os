@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Sync:** the automatic commit takes only the files sync selected. A file you staged yourself and sync
+  skips (contains a secret, over 5 MB, an archive) stays staged and out of the commit. A file deleted with
+  `git rm` no longer stops the commit.
+- **Recall:** a note that contains a secret is named without its text, as lessons already were.
 - **Recall and area lessons, `valid_to` and `machines`:** automatic injection now skips expired
   lessons (`valid_to` strictly before today; the last day still counts and broken dates never hide
   a lesson) and lessons scoped to another machine (`machines: name` or `[a, b]`, case-insensitive).
