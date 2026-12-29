@@ -157,11 +157,12 @@ def schema_problems(lessons):
             problems.append("%s: unknown type '%s'" % (slug, a["type"]))
         for k in ("valid_to", "review_at"):
             v = a.get(k)
-            if v and not re.match(r"^\d{4}-\d{2}-\d{2}$", v):
+            if v and not lib.parse_date(v):
                 problems.append("%s: %s is not a date (%s)" % (slug, k, v))
-        if a.get("valid_to") and a["valid_to"] < today:
+        if lib.is_expired(a.get("valid_to"), today_str=today):
             problems.append("%s: expired (valid_to %s) - delete or update" % (slug, a["valid_to"]))
-        if a.get("review_at") and a["review_at"] <= today:
+        review_at = lib.parse_date(a.get("review_at"))
+        if review_at and review_at <= today:
             problems.append("%s: review due (review_at %s)" % (slug, a["review_at"]))
         old = a.get("supersedes")
         if old and old in lessons:

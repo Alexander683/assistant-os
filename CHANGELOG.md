@@ -6,6 +6,11 @@
   skips (contains a secret, over 5 MB, an archive) stays staged and out of the commit. A file deleted with
   `git rm` no longer stops the commit.
 - **Recall:** a note that contains a secret is named without its text, as lessons already were.
+- **Recall and area lessons, `valid_to` and `machines`:** automatic injection now skips expired
+  lessons (`valid_to` strictly before today; the last day still counts and broken dates never hide
+  a lesson) and lessons scoped to another machine (`machines: name` or `[a, b]`, case-insensitive).
+  Manual `recall.py --q` still shows them marked `(expired)` / `(other machine)`. `INDEX_VERSION`
+  raised to 3 so existing recall caches rebuild automatically.
 - **MCP hub:** Undo restores disabled servers and, without intervening edits, the exact original config.
   `move` refuses when you already have a server of your own named `hub`.
 - **Guard, git identity:** with `git_email` set in `.claude/installed.json` (or `setup.py init --git-email`),
