@@ -383,6 +383,40 @@ class TestSessionHooks(Base):
         self.assertEqual(r.returncode, 0)
 
 
+class TestDailyLog(Base):
+    modules = "daily-log"
+
+    def test_local_mode_writes_todays_entry(self):
+        # A fake transcript in the Claude Code JSONL format: two user messages
+        # around one assistant reply, all timestamped today (local time).
+        today = time.strftime("%Y-%m-%d")
+        lines = [
+            {"type": "user", "timestamp": today + "T09:00:00",
+             "message": {"role": "user", "content": "Plan the release checklist"}},
+            {"type": "assistant", "timestamp": today + "T09:05:00",
+             "message": {"role": "assistant", "content": "Here is a first draft."}},
+            {"type": "user", "timestamp": today + "T09:10:00",
+             "message": {"role": "user", "content": "Add the rollback step"}},
+        ]
+        transcript = self.path("transcript.jsonl")
+        with open(transcript, "w", encoding="utf-8", newline="\n") as f:
+            for line in lines:
+                f.write(json.dumps(line) + "\n")
+        # Default mode is "local": no model call, run from the install root
+        # with the same environment the hook uses.
+        for _ in range(2):  # a second run updates the entry in place
+            r = self.run_script("daily_log.py", [transcript, SID])
+            self.assertEqual(r.returncode, 0, r.stderr.decode("utf-8", "replace"))
+        daily = os.path.join(self.root, "log", "daily")
+        entries = [name for name in os.listdir(daily) if name.startswith(today)]
+        self.assertEqual(len(entries), 1, entries)
+        with open(os.path.join(daily, entries[0]), encoding="utf-8") as f:
+            text = f.read()
+        self.assertIn("First message: Plan the release checklist", text)
+        self.assertIn("2 messages", text)
+        self.assertEqual(text.count("## Session"), 1, text)
+
+
 class TestMemoryAudit(Base):
     def test_distinguishes_orphan_from_missing_description(self):
         for slug in ("valid-note", "no-description", "unlisted-note"):
@@ -537,6 +571,15 @@ class TestRecallAndLessons(Base):
             json.dump(index, f)
         self.assertEqual(self.recalled(question), ["zh-backup"])
 
+    def test_note_with_a_secret_is_named_but_its_text_is_withheld(self):
+        self.write("notes/narwhal-login.md", "# Narwhal gateway\n\nRestart the narwhal gateway after the xylophone "
+                   "migration with " + "password" + ": abcdefgh1234\n")
+        out, _ = self.hook("recall.py", [], {"session_id": uuid.uuid4().hex,
+                                             "prompt": "restart the narwhal gateway after the xylophone migration"})
+        ctx = out.get("additionalContext", "")
+        self.assertIn("notes/narwhal-login.md", ctx)
+        self.assertNotIn("abcdefgh1234", ctx)
+
     def test_private_note_and_private_folder_are_never_recalled(self):
         self.write("notes/zebra-plan.md", "---\ntitle: Zebra plan\nvisibility: private\n---\nquokka wombat zebra migration plan\n")
         self.write("private/quokka.md", "---\ntitle: Quokka\n---\nquokka wombat zebra migration plan\n")
@@ -555,6 +598,60 @@ class TestRecallAndLessons(Base):
         ctx = out.get("additionalContext", "")
         self.assertIn("vendor-portal-login", ctx)
         self.assertNotIn("hunter2", ctx)
+
+    def test_recall_respects_valid_to_and_machines(self):
+        import datetime as dt
+
+        today = dt.date.today()
+        yesterday = (today - dt.timedelta(days=1)).isoformat()
+        tomorrow = (today + dt.timedelta(days=1)).isoformat()
+        me = self.machine()
+
+        cases = [
+            ("calyx-yesterday", "valid_to: %s" % yesterday, "calyx-yesterday-token", False, "(expired)"),
+            ("calyx-today", "valid_to: %s" % today.isoformat(), "calyx-today-token", True, None),
+            ("calyx-tomorrow", "valid_to: %s" % tomorrow, "calyx-tomorrow-token", True, None),
+            ("calyx-broken", "valid_to: 2025-99-99", "calyx-broken-token", True, None),
+            ("calyx-plain", "", "calyx-plain-token", True, None),
+            ("calyx-this-pc", "machines: %s" % me.upper(), "calyx-this-pc-token", True, None),
+            ("calyx-other-pc", "machines: [other-host-zz]", "calyx-other-pc-token", False, "(other machine)"),
+            ("calyx-two-pcs", "machines: [other-host-zz, %s]" % me.swapcase(), "calyx-two-pcs-token", True, None),
+        ]
+        for slug, extra_fm, token, should_inject, manual_mark in cases:
+            fm = "name: %s\ndescription: %s deployment checklist\n" % (slug, token)
+            if extra_fm:
+                fm += extra_fm + "\n"
+            self.write(
+                "memory/lessons/%s.md" % slug,
+                "---\n%s---\nFollow %s deployment checklist carefully.\n" % (fm, token),
+            )
+
+        for slug, _, token, should_inject, manual_mark in cases:
+            out, _ = self.hook(
+                "recall.py",
+                [],
+                {"session_id": "val-" + slug, "prompt": "check the %s deployment checklist now" % token},
+            )
+            ctx = out.get("additionalContext", "")
+            if should_inject:
+                self.assertIn(slug, ctx, slug)
+            else:
+                self.assertNotIn(slug, ctx, slug)
+
+            manual = self.run_script("recall.py", ["--q", "%s deployment checklist" % token]).stdout.decode("utf-8")
+            matching = [line for line in manual.splitlines() if slug + ".md" in line]
+            self.assertEqual(len(matching), 1, (slug, manual))
+            if manual_mark:
+                self.assertIn(manual_mark, matching[0], slug)
+            else:
+                self.assertNotIn("(expired)", matching[0], slug)
+                self.assertNotIn("(other machine)", matching[0], slug)
+
+        # memory_audit uses the same date parser: reports broken date and expired lesson
+        audit = self.run_script("memory_audit.py").stdout.decode("utf-8")
+        self.assertIn("calyx-broken: valid_to is not a date", audit)
+        self.assertIn("calyx-yesterday: expired", audit)
+        self.assertNotIn("calyx-today: expired", audit)
 
     def test_verdicts_and_report(self):
         r = self.run_script("lesson_tracker.py", ["add", "--lesson", "heredoc-escape-corruption", "--verdict",
@@ -1048,13 +1145,13 @@ class TestUpdate(Base):
         self.assertEqual(len([d for d in os.listdir(self.path(".claude", ".state")) if d.startswith("skills-")]), 1)
 
     def test_applying_the_same_version_leaves_the_real_backup_last(self):
-        before = os.listdir(self.path(".claude", ".state"))
+        state = Path(self.path(".claude", ".state"))
+        before = set(state.glob("backup-*"))
         clean = os.path.join(self.tmp, "same")
         pristine_copy(REPO, clean)
         r = self.run_script("update.py", ["apply", "--from", clean])
         self.assertIn(b"already up to date", r.stdout)
-        self.assertEqual([d for d in os.listdir(self.path(".claude", ".state")) if d.startswith("backup-")],
-                         [d for d in before if d.startswith("backup-")])
+        self.assertEqual(set(state.glob("backup-*")), before)
 
     @staticmethod
     def without_tests(src):
@@ -1421,6 +1518,35 @@ class TestOnboarding(Base):
 
 class TestSync(Base):
     """Two clones of one private repository stand for two machines."""
+    def test_sync_reports_size_and_type_until_ignored(self):
+        _, a, _ = self.pair()
+        self.put(a, "notes/large.md", "x" * (5 * 1024 * 1024 + 1))
+        self.put(a, "notes/slides.ZIP", "archive")
+        self.put(a, "notes/debug.log", "log")
+        self.put(a, "notes/cache.tmp", "temporary")
+        report = self.sync(a)
+        self.assertIn("large.md", report)
+        self.assertIn("5 MB", report)
+        self.assertIn("slides.ZIP (type .zip)", report)
+        self.assertNotIn("debug.log", report)
+        self.assertNotIn("cache.tmp", report)
+        self.assertEqual(self.sync(a), report)
+        self.assertIsNone(self.pushed("notes/large.md"))
+        self.assertIsNone(self.pushed("notes/slides.ZIP"))
+        with open(os.path.join(a, ".gitignore"), "a", encoding="utf-8") as f:
+            f.write("\nnotes/large.md\nnotes/slides.ZIP\n")
+        self.assertEqual(self.sync(a), "")
+
+    def test_sync_bounds_skipped_file_report(self):
+        _, a, _ = self.pair()
+        for i in range(20):
+            self.put(a, "notes/slides-%02d.zip" % i, "archive")
+        report = self.sync(a)
+        self.assertIn("slides-00.zip", report)
+        self.assertIn("17 more", report)
+        self.assertNotIn("slides-19.zip", report)
+        self.assertLessEqual(len(report), 240)
+
     modules = "sync,daily-log"
 
     @classmethod
@@ -1540,6 +1666,118 @@ class TestSync(Base):
         self.assertEqual(self.get(b, "notes/fresh-a.md"), "new on a\n")
         self.assertEqual(self.sync(a, "pull"), "")
         self.assertEqual(self.get(a, "notes/fresh-b.md"), "new on b\n")
+
+    FAKE = "password" + ": abcdefgh1234\n"
+
+    def staged(self, root):
+        out = self.git(root, "-c", "core.quotepath=false", "diff", "--cached", "--no-renames", "--name-only")[1]
+        return sorted(out.splitlines())
+
+    def pushed(self, rel):
+        """The file as the private remote has it, or None."""
+        r = subprocess.run(["git", "--git-dir", self.bare, "show", "main:" + rel], capture_output=True, encoding="utf-8")
+        return r.stdout if r.returncode == 0 else None
+
+    def test_staged_file_that_was_held_back_stays_staged_and_is_not_committed(self):
+        _, b, note = self.pair()
+        self.put(b, "notes/held.md", self.FAKE)
+        self.put(b, "notes/by-hand.zip", "x")
+        self.git(b, "add", "-A")
+        entry = self.git(b, "ls-files", "-s", "notes/held.md", "notes/by-hand.zip")
+        self.put(b, note, "one\nchanged\nthree\n")
+        self.assertIn("contains secret, not committed: notes/held.md", self.sync(b))
+        self.assertEqual(self.pushed(note), "one\nchanged\nthree\n")
+        self.assertIsNone(self.pushed("notes/held.md"))
+        self.assertIsNone(self.pushed("notes/by-hand.zip"))
+        self.assertEqual(self.git(b, "log", "--all", "--format=%h", "--", "notes/held.md")[1], "")
+        self.assertEqual(self.staged(b), ["notes/by-hand.zip", "notes/held.md"])
+        self.assertEqual(self.git(b, "ls-files", "-s", "notes/held.md", "notes/by-hand.zip"), entry)
+        head = self.git(b, "rev-parse", "HEAD")
+        self.sync(b)                                      # nothing new: no empty commit either
+        self.assertEqual(self.git(b, "rev-parse", "HEAD"), head)
+
+    def test_staged_and_working_copy_differ(self):
+        _, b, note = self.pair()
+        self.put(b, "notes/cleaned.md", self.FAKE)        # staged with it, then taken out of the file
+        self.put(b, note, "staged, clean\n")
+        self.git(b, "add", "-A")
+        self.put(b, "notes/cleaned.md", "clean now\n")
+        self.put(b, note, self.FAKE)                      # the other way round
+        self.assertIn("not committed: " + note, self.sync(b))
+        self.assertEqual(self.pushed("notes/cleaned.md"), "clean now\n")
+        self.assertEqual(self.pushed(note), "one\ntwo\nthree\n")
+        self.assertEqual(self.staged(b), [note])
+        self.assertEqual(self.git(b, "show", ":" + note)[1], "staged, clean")
+        self.assertEqual(self.get(b, note), self.FAKE)
+
+    def test_staged_renames_deletions_and_unusual_names(self):
+        _, b, note = self.pair()
+        names = ["notes/iki kelime.md", "notes/\u015f\u0131k \u00f6\u011fle.md", "notes/[a].md", "notes/gone.md",
+                 "notes/gone unstaged.md", "notes/untracked again.md"]
+        for n in names:
+            self.put(b, n, "text of %s\n" % n)
+        self.assertEqual(self.sync(b), "")
+        self.put(b, "notes/a.md", self.FAKE)              # what the pattern notes/[a].md would match
+        self.git(b, "add", "notes/a.md")
+        self.git(b, "mv", names[1], "notes/yeni \u00e7ay.md")
+        self.git(b, "rm", "-q", names[3])
+        os.remove(os.path.join(b, names[4]))
+        self.git(b, "rm", "-q", "--cached", names[5])
+        with open(os.path.join(b, ".git", "info", "exclude"), "a", encoding="utf-8") as f:
+            f.write("\nnotes/untracked again.md\n")
+        self.put(b, names[0], "new text\n")
+        self.put(b, names[2], "new text\n")
+        health = self.sync(b)
+        self.assertEqual(health, "contains secret, not committed: notes/a.md")
+        self.assertEqual(self.pushed(names[0]), "new text\n")
+        self.assertEqual(self.pushed(names[2]), "new text\n")
+        self.assertEqual(self.pushed("notes/yeni \u00e7ay.md"), "text of %s\n" % names[1])
+        for gone in (names[1], names[3], names[4], names[5], "notes/a.md"):
+            self.assertIsNone(self.pushed(gone), gone)
+        self.assertTrue(os.path.exists(os.path.join(b, names[5])))
+        self.assertEqual(self.staged(b), ["notes/a.md"])
+
+    def test_what_is_staged_stays_staged_after_a_rebase(self):
+        a, b, note = self.pair()
+        self.put(b, "notes/gone.zip", "x")
+        self.git(b, "add", "-A")
+        self.git(b, "commit", "-qm", "by hand")
+        self.assertEqual(self.sync(b), "")
+        self.assertEqual(self.sync(a, "pull"), "")
+        self.put(b, note, "staged, clean\n")
+        self.put(b, "notes/held here.md", self.FAKE)
+        self.git(b, "add", "-A")
+        self.git(b, "rm", "-q", "notes/gone.zip")
+        self.put(b, note, self.FAKE)
+        index = self.git(b, "ls-files", "-s", note, "notes/held here.md")
+        for turn in ("one", "two"):
+            self.put(a, "notes/%s-a.md" % turn, "a\n")
+            self.assertEqual(self.sync(a), "")
+            self.put(b, "notes/%s-b.md" % turn, "b\n")
+            self.assertNotIn("push", self.sync(b))
+            self.assertEqual(self.pushed("notes/%s-b.md" % turn), "b\n")
+            self.assertEqual(self.get(b, "notes/%s-a.md" % turn), "a\n")
+            self.assertEqual(self.staged(b), ["notes/gone.zip", "notes/held here.md", note])
+            self.assertEqual(self.git(b, "ls-files", "-s", note, "notes/held here.md"), index)
+            self.assertEqual(self.get(b, note), self.FAKE)
+            self.assertEqual(self.pushed(note), "one\ntwo\nthree\n")
+            self.assertIsNone(self.pushed("notes/held here.md"))
+            self.sync(a, "pull")
+
+    def test_first_commit_of_a_folder_leaves_the_held_back_file_out(self):
+        fresh = os.path.join(self.tmp, self._testMethodName)
+        pristine_copy(REPO, fresh)
+        self.git(self.tmp, "init", "-q", fresh)
+        for k, v in (("user.email", "c@example.invalid"), ("user.name", "c")):
+            self.git(fresh, "config", k, v)
+        os.makedirs(os.path.join(fresh, "notes"))
+        self.put(fresh, "notes/held.md", self.FAKE)
+        self.git(fresh, "add", "-A")
+        self.sync(fresh)
+        files = self.git(fresh, "ls-tree", "-r", "--name-only", "HEAD")[1].splitlines()
+        self.assertIn("CHANGELOG.md", files)
+        self.assertNotIn("notes/held.md", files)
+        self.assertEqual(self.staged(fresh), ["notes/held.md"])
 
 
 class TestSecretFormats(Base):
@@ -2074,6 +2312,38 @@ class TestNumberedLayout(Base):
                                                         "tool_input": {"file_path": "C:/notes/todo.md"}})
         self.assertEqual(out, {})
 
+    def test_area_lessons_skips_expired_and_other_machine_lessons(self):
+        import datetime as dt
+
+        yesterday = (dt.date.today() - dt.timedelta(days=1)).isoformat()
+        me = self.machine()
+        self.write("memory/lessons/areas.json", json.dumps({"areas": {
+            "firmware": {"extensions": [".c"], "path_pattern": "firmware"},
+            "staleonly": {"extensions": [".stale"], "path_pattern": "staleonly"},
+        }}))
+        self.write("memory/lessons/fw-expired.md", "---\nname: fw-expired\nvalid_to: %s\n---\nold rule\n" % yesterday)
+        self.write("memory/lessons/fw-other.md", "---\nname: fw-other\nmachines: [other-host-zz]\n---\nother rule\n")
+        self.write("memory/lessons/fw-active.md", "---\nname: fw-active\nmachines: [other-host-zz, %s]\n---\nactive rule\n" % me.upper())
+        self.write("memory/lessons/INDEX-firmware.md",
+                   "# Firmware\n"
+                   "- [Expired](fw-expired.md) — expired line\n"
+                   "- [Other](fw-other.md) — other machine line\n"
+                   "- [Active](fw-active.md) — active line\n")
+        self.write("memory/lessons/INDEX-staleonly.md",
+                   "# Stale\n"
+                   "- [Expired](fw-expired.md) — expired line\n")
+
+        out, _ = self.hook("area_lessons.py", payload={"session_id": "area-val-1", "tool_name": "Read",
+                                                       "tool_input": {"file_path": "C:/work/firmware/main.c"}})
+        ctx = out.get("additionalContext", "")
+        self.assertIn("fw-active.md", ctx)
+        self.assertNotIn("fw-expired.md", ctx)
+        self.assertNotIn("fw-other.md", ctx)
+
+        out2, _ = self.hook("area_lessons.py", payload={"session_id": "area-val-2", "tool_name": "Read",
+                                                        "tool_input": {"file_path": "C:/work/staleonly/a.stale"}})
+        self.assertEqual(out2, {})
+
 
 class TestContextFill(Base):
     def transcript(self, tokens, sid, extra=None):
@@ -2217,6 +2487,17 @@ class TestAtomicWriteText(unittest.TestCase):
         self.assertEqual(self.lib.read_text(real_file), "v2\n")
         self.assertEqual(self._leftover_temps(real_dir), [])
         self.assertEqual(self._leftover_temps(self.tmp), [])
+
+    @unittest.skipIf(os.name == "nt", "POSIX permissions")
+    def test_new_file_gets_the_usual_mode(self):
+        import stat
+        target = os.path.join(self.tmp, "New.md")
+        old = os.umask(0o022)
+        try:
+            self.lib.write_text(target, "new\n")
+        finally:
+            os.umask(old)
+        self.assertEqual(stat.S_IMODE(os.stat(target).st_mode), 0o644)
 
     @unittest.skipIf(os.name == "nt", "POSIX file mode bits")
     def test_preserves_existing_posix_permissions(self):

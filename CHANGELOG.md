@@ -1,10 +1,20 @@
 # Changelog
 
 ## Unreleased
+- **Sync:** Health lists up to three files left out because of size or type, plus the remaining count. The warning clears when resolved. Logs and temporary files stay quiet.
 
+- **Sync:** the automatic commit takes only the files sync selected. A file you staged yourself and sync
+  skips (contains a secret, over 5 MB, an archive) stays staged and out of the commit. A file deleted with
+  `git rm` no longer stops the commit.
+- **Recall:** a note that contains a secret is named without its text, as lessons already were.
+- **Recall and area lessons, `valid_to` and `machines`:** automatic injection now skips expired
+  lessons (`valid_to` strictly before today; the last day still counts and broken dates never hide
+  a lesson) and lessons scoped to another machine (`machines: name` or `[a, b]`, case-insensitive).
+  Manual `recall.py --q` still shows them marked `(expired)` / `(other machine)`. `INDEX_VERSION`
+  raised to 3 so existing recall caches rebuild automatically.
 - **Atomic file writes:** `write_text()` (and `write_json()`, plus `daily_log.py`) now write to a
   temporary `.tmp` file in the same folder, flush, and replace the target atomically (preserving
-  symlinks and POSIX permissions, retrying brief Windows file locks, and cleaning up on error) so
+  symlinks and POSIX permissions, giving new files the usual mode, retrying brief Windows file locks, and cleaning up on error) so
   a full disk or crash cannot truncate a memory file.
 - **MCP hub:** Undo restores disabled servers and, without intervening edits, the exact original config.
   `move` refuses when you already have a server of your own named `hub`.
